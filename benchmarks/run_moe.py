@@ -27,7 +27,7 @@ from .workloads import (
 )
 
 
-LIVE_POLICIES = ("live", "live-legacy", "live-fixed-schedule", "live-fixed-detection", *LIVE_ABLATIONS)
+LIVE_POLICIES = ("live", "live-fixed-schedule", "live-fixed-detection", *LIVE_ABLATIONS)
 
 
 def tensor_indices(values, device):
@@ -128,7 +128,6 @@ def live_runtime(args, policy, pool, tables, rank, world, group, resources):
     swapper = P2PSwapper(pool, rank, world, group=group)
     resources.callback(swapper.close)
     swapper.exchange_handles()
-    legacy = policy.name == "live-legacy"
     # Let the controller create a dedicated Gloo group. Its background
     # all-gather must never race a verification barrier on the benchmark group.
     return resources.enter_context(ReplicaPaceController(
@@ -136,11 +135,10 @@ def live_runtime(args, policy, pool, tables, rank, world, group, resources):
         redundant_per_rank=args.redundant, threshold=args.threshold, ema_decay=args.ema_decay,
         warmup_steps=args.warmup_steps, layers_per_step=args.layers_per_step,
         cooldown_steps=args.cooldown, check_every=args.check_every, timeout_s=args.timeout,
-        planner="legacy" if legacy else "cost-aware",
-        max_copy_slots=None if legacy else policy.copy_budget, min_gain=args.min_gain,
+        max_copy_slots=policy.copy_budget, min_gain=args.min_gain,
         migration_penalty=args.migration_penalty,
-        adaptive_schedule=not legacy and policy.name != "live-fixed-schedule",
-        adaptive_detection=not legacy and policy.name != "live-fixed-detection",
+        adaptive_schedule=policy.name != "live-fixed-schedule",
+        adaptive_detection=policy.name != "live-fixed-detection",
         fast_ema_decay=min(0.6, args.ema_decay),
         **LIVE_ABLATIONS.get(policy.name, {}),
     ))
@@ -409,7 +407,7 @@ def main():
     add_planning_arguments(parser)
     parser.add_argument("--backend", choices=("gloo", "nccl"), default="nccl")
     parser.add_argument("--policies", choices=POLICIES + LIVE_POLICIES, nargs="+",
-                        default=["legacy", "deepseek", "cost"])
+                        default=["deepseek", "cost"])
     parser.add_argument("--hidden", type=int, default=256)
     parser.add_argument("--intermediate", type=int, default=256)
     parser.add_argument("--dtype", choices=("float32", "bfloat16"), default="float32")

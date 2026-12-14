@@ -22,14 +22,15 @@ from ReplicaPace.controller import ReplicaPaceController, rank_local_tables
 from ReplicaPace.eplb_official import rebalance_experts
 from ReplicaPace.moe_layer import MoEStack
 from ReplicaPace.p2p import P2PSwapper
-from ReplicaPace.planner import (log2phy_from_phy2log, plan_incremental_redundant,
-                                 rank_load, static_phy2log)
+from ReplicaPace.planner import (
+    log2phy_from_phy2log, plan_cost_aware_redundant, rank_load, static_phy2log,
+)
 from benchmarks.placement import LIVE_ABLATIONS, full_layout_copies
 
 EXPERTS, RANKS, EPR, RED = 256, 8, 32, 4
 SLOTS = EPR + RED
 MOE_INTER = 512
-LIVE_POLICIES = ("live", "live-legacy", *LIVE_ABLATIONS)
+LIVE_POLICIES = ("live", *LIVE_ABLATIONS)
 STW_POLICIES = ("stw", "stw_inplace", "stw_official", "stw_official_inplace")
 
 
@@ -233,15 +234,13 @@ def run(policy, args, rank, world, stack, sw):
     gen = torch.Generator().manual_seed(1234)
     ctrl = None
     if policy in LIVE_POLICIES:
-        legacy = policy == "live-legacy"
         ctrl = ReplicaPaceController(
             sw, stack, num_layers=L, num_ranks=RANKS, experts_per_rank=EPR,
             redundant_per_rank=RED, threshold=args.threshold, warmup_steps=args.warmup,
             layers_per_step=args.layers_per_step, cooldown_steps=args.cooldown,
-            check_every=args.check_every, planner="legacy" if legacy else args.live_planner,
-            max_copy_slots=None if legacy else args.live_copy_budget,
-            adaptive_detection=not legacy and args.live_adaptive_detection,
-            adaptive_schedule=not legacy and args.live_adaptive_schedule,
+            check_every=args.check_every, max_copy_slots=args.live_copy_budget,
+            adaptive_detection=args.live_adaptive_detection,
+            adaptive_schedule=args.live_adaptive_schedule,
             **LIVE_ABLATIONS.get(policy, {}),
         )
 
@@ -293,7 +292,10 @@ def run(policy, args, rank, world, stack, sw):
     initial_captures = stack.captures
     # exercise the planner once off the clock: first call pays numpy/BLAS import
     # and allocator warmup, which would otherwise land on whichever step plans
-    plan_incremental_redundant(torch.ones(L, EXPERTS), RANKS, EPR, RED)
+    plan_cost_aware_redundant(
+        torch.ones(L, EXPERTS), RANKS, EPR, RED,
+        static_phy2log(L, RANKS, EPR, RED),
+    )
     for _ in range(3):
         stack.replay()
     torch.cuda.synchronize()
@@ -332,8 +334,10 @@ def run(policy, args, rank, world, stack, sw):
                     target, inverse, _ = rebalance_experts(stats, RANKS * SLOTS, 1, 1, RANKS)
                     tasks = full_layout_copies(layout, target, SLOTS)
                 else:
-                    target, inverse, _, tasks = plan_incremental_redundant(
-                        stats, RANKS, EPR, RED, prev_phy2log=layout, layers=hot)
+                    target, inverse, _, tasks = plan_cost_aware_redundant(
+                        stats, RANKS, EPR, RED, layout, layers=hot,
+                        max_copy_slots=args.live_copy_budget,
+                    )
                 stw_last = step
                 # A rank may lose a replica without receiving any copies.
                 # All ranks publish whenever the global layout changes.
@@ -419,7 +423,6 @@ def main():
     ap.add_argument("--cooldown", type=int, default=20)
     ap.add_argument("--check-every", type=int, default=8)
     ap.add_argument("--layers-per-step", type=int, default=4)
-    ap.add_argument("--live-planner", choices=("legacy", "cost-aware"), default="cost-aware")
     ap.add_argument("--live-copy-budget", type=int)
     ap.add_argument("--live-adaptive-detection", action="store_true")
     ap.add_argument("--live-adaptive-schedule", action="store_true")

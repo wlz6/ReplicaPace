@@ -1,4 +1,4 @@
-"""Pinned-Base incremental and cost-aware redundant-slot planners."""
+"""Pinned-Base cost-aware redundant-slot placement."""
 from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
@@ -75,54 +75,6 @@ def rank_load(phy2log: torch.Tensor, weight: torch.Tensor, num_ranks: int = 8) -
     return per_replica.view(num_layers, num_ranks, slots).sum(-1)
 
 
-def _plan_layer(w: np.ndarray, num_ranks: int, epr: int, red: int) -> List[int]:
-    """Greedy plan for ONE layer; returns slot->expert (=-1 for unused redundant slots).
-
-    Adding a replica of e to rank r costs w[e]/(c+1) on r and relieves
-    w[e]/(c*(c+1)) on each rank already holding e. A move is accepted only if it
-    lowers the global max rank load, so uniformly distributed traffic correctly
-    gets no replicas (replication cannot help there) while skewed traffic does.
-
-    w is [E]; returns [S] with slot -> expert.
-    """
-    spr = epr + red
-    num_experts = num_ranks * epr
-    cnt = np.ones(num_experts)
-    holds = np.zeros((num_ranks, num_experts), dtype=bool)
-    for r in range(num_ranks):
-        holds[r, r * epr:(r + 1) * epr] = True
-    load = holds.astype(np.float64) @ w               # [R]
-    free = np.full(num_ranks, red, dtype=np.int64)
-
-    for _ in range(num_ranks * red):
-        cur_max = load.max()
-        add = w / (cnt + 1.0)
-        rel = w / (cnt * (cnt + 1.0))
-        # after[e] is an independent hypothetical: rank loads if only e were replicated
-        after = load[None, :] - rel[:, None] * holds.T           # [E, R]
-        # peak[e, r] = global max rank load if e's new replica lands on r
-        peak = np.maximum(after.max(axis=1)[:, None], after + add[:, None])
-        peak[holds.T] = np.inf
-        peak[:, free == 0] = np.inf
-        e, r = divmod(int(np.argmin(peak)), num_ranks)
-        if not np.isfinite(peak[e, r]) or peak[e, r] >= cur_max - 1e-9:
-            break
-        load = after[e].copy()
-        load[r] += add[e]
-        holds[r, e] = True
-        cnt[e] += 1
-        free[r] -= 1
-
-    row = [-1] * (num_ranks * spr)
-    for r in range(num_ranks):
-        row[r * spr:r * spr + epr] = list(range(r * epr, (r + 1) * epr))
-        extra = [e for e in np.flatnonzero(holds[r]) if not r * epr <= e < (r + 1) * epr]
-        assert len(extra) <= red, f"rank {r} overflowed: {len(extra)} > {red}"
-        for i, e in enumerate(extra):
-            row[r * spr + epr + i] = int(e)
-    return row
-
-
 def _diff_tasks(phy2log: torch.Tensor, prev: Optional[torch.Tensor], num_ranks: int,
                 epr: int, red: int) -> List[CopyTask]:
     """Copy task per redundant slot differing from `prev`. Base slots are never
@@ -149,48 +101,6 @@ def attempted_layers(layers, previous, layout, tasks, budget):
     # Later layers can still drop replicas without spending a copy.
     changed = (layout != previous).any(-1).tolist()
     return [layer for i, layer in enumerate(layers) if i <= last or changed[layer]]
-
-
-def plan_incremental_redundant(weight: torch.Tensor, num_ranks: int = 8,
-                               experts_per_rank: int = 32, redundant_per_rank: int = 4,
-                               prev_phy2log: Optional[torch.Tensor] = None,
-                               layers: Optional[Sequence[int]] = None
-                               ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, List[CopyTask]]:
-    """Pinned-Base planner. Base slots are frozen (rank r keeps [r*epr, (r+1)*epr)),
-    so only the trailing redundant slots are planned and an expert gets at most
-    num_ranks replicas. Layers are independent.
-
-    weight [L, E] -> phy2log [L, S], log2phy [L, E, C], logcnt [L, E], copy tasks.
-
-    layers  which ones to re-plan; the rest keep prev_phy2log. A re-planned
-            layer is also kept only if it beats the one it replaces.
-    """
-    weight = weight.float().cpu()
-    num_layers, num_experts = weight.shape
-    assert num_experts == num_ranks * experts_per_rank, (
-        f"num_experts {num_experts} != num_ranks*experts_per_rank {num_ranks * experts_per_rank}")
-    assert (weight >= 0).all(), "expert load must be non-negative"
-
-    phy2log = (static_phy2log(num_layers, num_ranks, experts_per_rank, redundant_per_rank)
-               if prev_phy2log is None else prev_phy2log.clone())
-    for l in range(num_layers) if layers is None else layers:
-        row = _plan_layer(weight[l].numpy().astype(np.float64), num_ranks,
-                          experts_per_rank, redundant_per_rank)
-        phy2log[l] = torch.tensor(row, dtype=torch.int64)
-
-    if prev_phy2log is not None:
-        # Never hand back a layer worse than the one given. The greedy is not
-        # stable, so re-planning on drifted statistics can land on a placement
-        # that is no better and still costs a migration. Both are scored on the
-        # same weights, so comparing the peak rank load is enough.
-        old = rank_load(prev_phy2log, weight, num_ranks).max(-1).values
-        new = rank_load(phy2log, weight, num_ranks).max(-1).values
-        keep = new >= old                                     # ties keep prev
-        phy2log[keep] = prev_phy2log[keep]
-
-    tasks = _diff_tasks(phy2log, prev_phy2log, num_ranks, experts_per_rank, redundant_per_rank)
-    phy2log, log2phy, logcnt = log2phy_from_phy2log(phy2log, num_experts)
-    return phy2log, log2phy, logcnt, tasks
 
 
 def _search_numpy(w, origin, holds, count, load, capacity, budget, penalty, tolerance):

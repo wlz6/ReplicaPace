@@ -14,7 +14,7 @@ import torch.distributed as dist
 
 from .planner import (
     _diff_tasks, attempted_layers, log2phy_from_phy2log, plan_cost_aware_redundant,
-    plan_incremental_redundant, rank_load, static_phy2log,
+    rank_load, static_phy2log,
 )
 from .policy import AdaptiveLoadDetector, CopyFeedback, adaptive_copy_budget
 
@@ -123,7 +123,7 @@ class ReplicaPaceController:
                  experts_per_rank=32, redundant_per_rank=4, threshold=1.35,
                  ema_decay=0.9, warmup_steps=20, layers_per_step=4,
                  cooldown_steps=20, check_every=8, snapshot_buffers=4,
-                 group=None, *, timeout_s=30.0, planner="cost-aware",
+                 group=None, *, timeout_s=30.0,
                  max_copy_slots=None, min_gain=0.005, migration_penalty=0.002,
                  adaptive_detection=False, detector_options=None, fast_ema_decay=0.6,
                  adaptive_schedule=False, progressive_commit=False, contention_aware=False):
@@ -138,7 +138,6 @@ class ReplicaPaceController:
         detector_options = dict(detector_options or {})
         self._validate_init_args(
             snapshot_buffers=snapshot_buffers,
-            planner=planner,
             max_copy_slots=max_copy_slots,
             min_gain=min_gain,
             migration_penalty=migration_penalty,
@@ -148,10 +147,9 @@ class ReplicaPaceController:
             adaptive_schedule=adaptive_schedule,
         )
 
-        self._planner = (plan_incremental_redundant if planner == "legacy"
-                         else plan_cost_aware_redundant)
-        self._planner_kwargs = ({} if planner == "legacy" else dict(
-            max_copy_slots=max_copy_slots, min_gain=min_gain, migration_penalty=migration_penalty))
+        self._planner = plan_cost_aware_redundant
+        self._planner_kwargs = dict(
+            max_copy_slots=max_copy_slots, min_gain=min_gain, migration_penalty=migration_penalty)
         self._detector = (AdaptiveLoadDetector(
             num_layers, threshold, cooldown_steps=cooldown_steps, **detector_options)
             if adaptive_detection else None)
@@ -184,7 +182,7 @@ class ReplicaPaceController:
                                      pin_memory=self._cuda) for _ in range(snapshot_buffers)]
         self._config = _fingerprint(repr((_PROTOCOL_VERSION, num_layers, num_ranks, self.epr, self.red,
                                         threshold, ema_decay, warmup_steps,
-                                        cooldown_steps, check_every, planner,
+                                        cooldown_steps, check_every,
                                         self._planner_kwargs, adaptive_detection, adaptive_schedule,
                                         sorted(detector_options.items()), fast_ema_decay,
                                         layers_per_step, progressive_commit, contention_aware)).encode()
@@ -213,7 +211,7 @@ class ReplicaPaceController:
         self._snapshot_examined = 0
         self._init_executors()
 
-    def _validate_init_args(self, *, snapshot_buffers, planner, max_copy_slots,
+    def _validate_init_args(self, *, snapshot_buffers, max_copy_slots,
                             min_gain, migration_penalty, adaptive_detection,
                             detector_options, fast_ema_decay, adaptive_schedule):
         if (min(self.num_layers, self.num_ranks, self.epr, self.check_every,
@@ -223,14 +221,10 @@ class ReplicaPaceController:
                 not math.isfinite(self.threshold) or self.threshold < 1 or
                 not 0 <= self.decay < 1):
             raise ValueError("invalid ReplicaPace configuration")
-        if planner not in {"legacy", "cost-aware"}:
-            raise ValueError("planner must be legacy or cost-aware")
         if (max_copy_slots is not None and (not isinstance(max_copy_slots, int) or
                 max_copy_slots < 0) or not 0 <= min_gain <= 1 or
                 not math.isfinite(migration_penalty) or migration_penalty < 0):
             raise ValueError("invalid migration objective")
-        if planner == "legacy" and max_copy_slots is not None:
-            raise ValueError("the copy budget requires the cost-aware planner")
         if adaptive_detection and not 0 <= fast_ema_decay <= self.decay:
             raise ValueError("fast EMA decay must lie between zero and the slow EMA decay")
         if detector_options and not adaptive_detection:

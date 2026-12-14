@@ -181,7 +181,7 @@ class P2PSwapper:
     def _coalesce(tasks: Sequence[Tuple[int, int, int]]
                   ) -> List[Tuple[int, int, int, int]]:
         """Merge contiguous source and destination ranges for the same peer."""
-        # Legacy throughput probes intentionally overwrite scratch slots
+        # Throughput probes intentionally overwrite scratch slots
         # multiple times. Preserve write order in such batches.
         if len({dst for dst, _, _ in tasks}) != len(tasks):
             return [(dst, rk, src, 1) for dst, rk, src in tasks]

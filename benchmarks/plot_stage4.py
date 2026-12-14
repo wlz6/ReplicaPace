@@ -15,7 +15,6 @@ STYLE = {
     "stw_official":          ("#9467bd", "STW, official EPLB + recapture", "-"),
     "stw_official_inplace":  ("#2ca02c", "STW, official EPLB + in-place", "-"),
     "live":                  ("#1f77b4", "ReplicaPace", "-"),
-    "live-legacy":           ("#8c564b", "Legacy planner", "-"),
     "live-progressive":      ("#17becf", "Progressive", "-"),
     "live-feedback":         ("#e377c2", "Feedback", "-"),
     "live-both":             ("#bcbd22", "Progressive + feedback", "-"),

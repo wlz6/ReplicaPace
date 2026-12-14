@@ -37,7 +37,7 @@ case "$mode" in
             "$python_bin" -m unittest discover -s tests -p test_cuda_transport.py
         fi
         "${launcher[@]}" --nproc-per-node="$ep" -m benchmarks.run_moe --backend nccl \
-            --policies legacy deepseek cost live live-legacy live-fixed-schedule live-fixed-detection \
+            --policies deepseek cost live live-fixed-schedule live-fixed-detection \
             --out "$output/moe_nccl_ep${ep}.json" "$@"
         ;;
     nsys)
@@ -53,7 +53,7 @@ case "$mode" in
             --kernel-name 'regex:(gemm|bmm|gemv)' --launch-count 12 \
             --export "$output/moe_compute_ep1" \
             "${launcher[@]}" --nproc-per-node=1 -m benchmarks.run_moe --backend nccl \
-            --steps 16 --shift-at 8 --patterns zipf --seeds 17 --policies legacy --verify-every 0 \
+            --steps 16 --shift-at 8 --patterns zipf --seeds 17 --policies cost --verify-every 0 \
             --out "$output/moe_ncu_ep1.json" "$@"
         ;;
     *)

@@ -11,7 +11,6 @@ from ReplicaPace.planner import (
     CopyTask,
     attempted_layers,
     plan_cost_aware_redundant,
-    plan_incremental_redundant,
     rank_load,
     static_phy2log,
 )
@@ -19,7 +18,7 @@ from ReplicaPace.policy import AdaptiveLoadDetector
 
 
 POLICIES = (
-    "static", "legacy", "deepseek", "cost", "cost-no-penalty", "cost-no-min-gain",
+    "static", "deepseek", "cost", "cost-no-penalty", "cost-no-min-gain",
     "cost-unlimited",
 )
 DETECTOR_POLICIES = ("cost-adaptive", "cost-no-fast-ema", "cost-no-hysteresis",
@@ -158,10 +157,6 @@ class PlacementPolicy:
             return layout, full_layout_copies(self.layout, layout, self.slots)
 
         common = (effective, world, self.epr, args.redundant, self.layout)
-        if self.name == "legacy":
-            layout, _, _, tasks = plan_incremental_redundant(*common, layers=layers)
-            return layout, tasks
-
         if self.detector is None:
             layers.sort(key=lambda layer: (-peaks[layer].item(), layer))
         min_gain = 0 if self.name == "cost-no-min-gain" else args.min_gain

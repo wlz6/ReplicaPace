@@ -12,7 +12,6 @@ import torch
 from ReplicaPace.eplb_official import rebalance_experts
 from ReplicaPace.planner import (
     plan_cost_aware_redundant,
-    plan_incremental_redundant,
     rank_load,
     static_phy2log,
     log2phy_from_phy2log,
@@ -74,15 +73,11 @@ def main():
     base = static_phy2log(NUM_LAYERS, RANKS, EPR, RED)
 
     off0, _, _ = official(w0)
-    old0, _, _, _ = plan_incremental_redundant(w0, RANKS, EPR, RED)
     inc0, _, _, _ = plan_cost_aware_redundant(w0, RANKS, EPR, RED)
 
     t = time.perf_counter()
     off1, _, _ = official(w1)
     t_off1 = time.perf_counter() - t
-    t = time.perf_counter()
-    old1, _, _, _ = plan_incremental_redundant(w1, RANKS, EPR, RED, prev_phy2log=old0)
-    t_old1 = time.perf_counter() - t
     t = time.perf_counter()
     inc1, _, _, tasks = plan_cost_aware_redundant(w1, RANKS, EPR, RED, prev_phy2log=inc0)
     t_inc1 = time.perf_counter() - t
@@ -90,7 +85,6 @@ def main():
     rows = [
         row("Static EP (no balancing)", base, w1, 0.0),
         row("Official EPLB  reshuffle", off1, w1, t_off1, prev=off0),
-        row("Legacy Pinned-Base", old1, w1, t_old1, prev=old0),
         row("ReplicaPace cost-aware", inc1, w1, t_inc1, prev=inc0),
     ]
 
@@ -112,7 +106,7 @@ def main():
         for tsk in tasks[:3]:
             print("   ", tsk)
 
-    for tag, p2l in (("official", off1), ("legacy", old1), ("cost-aware", inc1)):
+    for tag, p2l in (("official", off1), ("cost-aware", inc1)):
         _, _, lc = log2phy_from_phy2log(p2l, NUM_EXPERTS)
         assert (lc >= 1).all(), f"{tag}: unreachable expert"
         assert torch.allclose(rank_load(p2l, w1, RANKS).sum(-1), w1.sum(-1), rtol=1e-4)
@@ -120,7 +114,7 @@ def main():
 
     os.makedirs("results", exist_ok=True)
     torch.save(dict(base=base, official_0=off0, official_1=off1,
-                    incremental_0=inc0, incremental_1=inc1,
+                    cost_0=inc0, cost_1=inc1,
                     weight_0=w0, weight_1=w1, tasks=list(map(tuple, tasks))),
                "results/stage1_plans.pt")
     print("saved results/stage1_plans.pt")
