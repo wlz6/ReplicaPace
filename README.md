@@ -42,19 +42,6 @@ EP_SIZE=2 PYTHON=python bash benchmarks/run_suite.sh gpu --patterns burst --seed
 
 `EP_SIZE=4` 和 `EP_SIZE=8` 使用同一入口。多卡套件覆盖 CUDA IPC 和反序设备映射。结果默认写入 `results/optimization/`，通过 `OUT_DIR` 指定独立目录。Nsight 入口为 `bash benchmarks/run_suite.sh nsys` 和 `bash benchmarks/run_suite.sh ncu`。
 
-## 核心代码导读
-
-从[副本替换算例](docs/ARCHITECTURE.md#从一次副本替换读懂主路径)开始。下列核心文件合计约 2,200 行。第一次阅读可先看 NumPy 搜索，再按需对照 C++ 内核。
-
-| 顺序 | 阅读入口 | 需要解释的问题 |
-| --- | --- | --- |
-| 第一天 · 放置 | [planner.py](ReplicaPace/planner.py) 的 `rank_load`、`plan_cost_aware_redundant`、`_diff_tasks`，以及 [C++ 搜索](csrc/planner.cpp) | 复制一次带来多少降峰收益？哪些候选可以提前排除？ |
-| 第一天 · 一致性 | [controller.py](ReplicaPace/controller.py) 的 `on_step`、`_apply_round`、`_begin_copy`、`_commit`、`_disable` | 为什么先撤销再复制？慢 Rank 和中途失败分别怎样处理？ |
-| 第二天 · 数据路径 | [p2p.py](ReplicaPace/p2p.py)、[p2p_swapper.cu](csrc/p2p_swapper.cu)、[moe_layer.py](ReplicaPace/moe_layer.py)、[indexed_swiglu.cu](csrc/indexed_swiglu.cu) | IPC 基址、槽位偏移、跨流依赖和固定地址如何配合？ |
-| 第二天 · 策略 | [policy.py](ReplicaPace/policy.py) 的 `AdaptiveLoadDetector`、`CopyFeedback`、`adaptive_copy_budget` | 何时需要重排？遇到推理延迟上升时如何限速？ |
-
-用 [Gloo 故障注入测试](tests/test_versioned_controller.py) 追踪延迟、部分发布和全组回退，用 [CUDA 测试](tests/test_cuda_transport.py) 核对事件顺序和地址稳定性。[四组消融](docs/BENCHMARK.md#渐进提交与竞争感知调度) 分别考察渐进提交和延迟反馈。
-
 ## 许可证与对照
 
 项目附有 [DeepSeek EPLB](ReplicaPace/eplb_official.py) 全量重排对照及其[许可证](ReplicaPace/EPLB_LICENSE)。`cost` 使用成本感知搜索，`live` 系列表示在线迁移策略。
